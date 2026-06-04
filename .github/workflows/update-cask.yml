@@ -1,0 +1,137 @@
+name: Update Cask
+
+on:
+  schedule:
+    # Runs daily at 07:00 UTC
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+jobs:
+  update:
+    name: Check and update github-copilot-app cask
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Get latest upstream release version
+        id: latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(curl -sSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/github/app/releases/latest \
+            | jq -r '.tag_name')
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Latest upstream version: ${VERSION}"
+
+      - name: Get current cask version
+        id: current
+        run: |
+          VERSION=$(grep -E '^\s+version ' Casks/github-copilot-app.rb \
+            | head -1 | sed 's/.*version "\(.*\)"/\1/')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Current cask version: ${VERSION}"
+
+      - name: Compare versions
+        id: check
+        run: |
+          LATEST="${{ steps.latest.outputs.version }}"
+          CURRENT="${{ steps.current.outputs.version }}"
+          if [ "${LATEST}" != "${CURRENT}" ]; then
+            echo "update_needed=true" >> "$GITHUB_OUTPUT"
+            echo "Update needed: ${CURRENT} → ${LATEST}"
+          else
+            echo "update_needed=false" >> "$GITHUB_OUTPUT"
+            echo "Cask is already up to date (${CURRENT})"
+          fi
+
+      - name: Download macOS DMG files and compute SHA256
+        if: steps.check.outputs.update_needed == 'true'
+        id: hashes
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          BASE_URL="https://github.com/github/app/releases/download/v${VERSION}"
+
+          echo "Downloading arm64 DMG..."
+          curl -sSL --retry 3 -o arm64.dmg \
+            "${BASE_URL}/GitHub-Copilot-darwin-arm64.dmg"
+          SHA_ARM64=$(sha256sum arm64.dmg | awk '{print $1}')
+          echo "arm64 sha256: ${SHA_ARM64}"
+
+          echo "Downloading x64 DMG..."
+          curl -sSL --retry 3 -o x64.dmg \
+            "${BASE_URL}/GitHub-Copilot-darwin-x64.dmg"
+          SHA_X64=$(sha256sum x64.dmg | awk '{print $1}')
+          echo "x64 sha256: ${SHA_X64}"
+
+          rm -f arm64.dmg x64.dmg
+
+          echo "sha_arm64=${SHA_ARM64}" >> "$GITHUB_OUTPUT"
+          echo "sha_x64=${SHA_X64}" >> "$GITHUB_OUTPUT"
+
+      - name: Update cask file
+        if: steps.check.outputs.update_needed == 'true'
+        env:
+          NEW_VERSION: ${{ steps.latest.outputs.version }}
+          SHA_ARM64: ${{ steps.hashes.outputs.sha_arm64 }}
+          SHA_X64: ${{ steps.hashes.outputs.sha_x64 }}
+        run: |
+          # Write update script to a file to avoid heredoc/variable-expansion issues
+          cat > /tmp/update_cask.py << 'PYEOF'
+          import os, re, sys
+
+          cask_path = "Casks/github-copilot-app.rb"
+          new_version = os.environ["NEW_VERSION"]
+          sha_arm64   = os.environ["SHA_ARM64"]
+          sha_x64     = os.environ["SHA_X64"]
+
+          with open(cask_path) as fh:
+              content = fh.read()
+
+          # Update version (first occurrence)
+          content = re.sub(r'version "[^"]*"', f'version "{new_version}"', content, count=1)
+
+          # Update sha256 inside on_arm block (DOTALL so \s+ spans newlines)
+          content = re.sub(
+              r'(on_arm do\s+sha256 ")[0-9a-f]{64}(")',
+              rf'\g<1>{sha_arm64}\g<2>',
+              content,
+              flags=re.DOTALL,
+          )
+
+          # Update sha256 inside on_intel block
+          content = re.sub(
+              r'(on_intel do\s+sha256 ")[0-9a-f]{64}(")',
+              rf'\g<1>{sha_x64}\g<2>',
+              content,
+              flags=re.DOTALL,
+          )
+
+          with open(cask_path, "w") as fh:
+              fh.write(content)
+
+          print(f"Successfully updated cask to v{new_version}")
+          PYEOF
+
+          python3 /tmp/update_cask.py
+
+      - name: Commit and push update
+        if: steps.check.outputs.update_needed == 'true'
+        env:
+          NEW_VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/github-copilot-app.rb
+          git commit -m "chore: update github-copilot-app to v${NEW_VERSION}"
+          git push

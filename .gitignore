@@ -1,0 +1,29 @@
+# macOS-Systemdateien
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Dateien, die vom Finder erstellt werden
+._*
+
+# Homebrew spezifische Artefakte (entstehen beim lokalen Testen)
+*.out
+*.tar.gz
+*.zip
+*.bottle.tar.gz
+*.bottle.json
+
+# Lokale Konfigurationen und temporäre Verzeichnisse
+.env
+.venv
+venv/
+env/
+.idea/
+.vscode/
+*.sublime-workspace
+*.swp
+*.swo
+
+# Cask-spezifische Downloads (falls Casks verwaltet werden)
+/Casks/
+
